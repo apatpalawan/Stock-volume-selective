@@ -1,0 +1,23 @@
+name: Stock Volume Scan
+on:
+  schedule:
+    - cron: "15 10 * * 1-5"      # 17:15 เวลาไทย (หลังตลาดปิด ข้อมูลวันเต็ม)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = ไม่ส่ง LINE จริง"
+        default: "false"
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements.txt
+      - run: python test_local.py
+      - run: python main.py
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_TARGET_IDS: ${{ secrets.LINE_TARGET_IDS }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
