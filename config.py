@@ -52,6 +52,18 @@ DW_FIELDS = {
     "issuer":      ["issuer", "issuerName", "issuer_name"],
 }
 
+# ---------- DW Top Movers (ไม่สนค่าย ไม่สนหุ้นแม่ ทั้ง Call/Put ทั้งตลาด) ----------
+# หมายเหตุสำคัญ: แหล่งข้อมูล DW (dw19club) ไม่มี field "volume" ของ DW ให้เลย (ตรวจสอบแล้ว)
+# ส่วนข้อมูล Volume/Value ที่ตลาดหลักทรัพย์ (SET/Settrade) เผยแพร่จริง ถูกกันด้วยระบบป้องกันบอท (Incapsula)
+# ดึงด้วยสคริปต์อัตโนมัติไม่ได้ จึงใช้ "ราคา DW เปลี่ยนแปลงกี่ % เทียบกับการรันก่อนหน้า" แทนสัญญาณ volume
+# (เลือกวิธีนี้ตามที่ผู้ใช้ยืนยัน เพราะเป็นข้อมูลที่ดึงได้จริงและเชื่อถือได้จากแหล่งเดิม)
+DW_MOVERS_ENABLED = True
+DW_MOVERS_TOP_N = 10                 # ส่งกี่ตัวเข้าไลน์
+DW_MOVERS_LOOKBACK_RUNS = 2          # เทียบราคากับการรันกี่ครั้งก่อนหน้า (บอทรันวันละครั้ง ~ 2 วันทำการ)
+DW_MOVERS_MIN_PRICE = 0.05           # ตัด DW ราคาต่ำกว่านี้ทิ้ง (กันสัญญาณหลอกจาก DW ราคาต่ำที่ขยับ 1 ช่อง = %เปลี่ยนแปลงสูงลิ่ว)
+DW_MOVERS_HISTORY_FILE = "dw_price_history.json"
+DW_MOVERS_HISTORY_KEEP_DATES = 6     # เก็บประวัติราคาไว้กี่วันทำการล่าสุด (ตัดของเก่าทิ้งกันไฟล์บวม)
+
 # ---------- LINE (ใช้ secret ชุดเดียวกับบอทเดิม) ----------
 LINE_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 LINE_TARGETS = [t.strip() for t in os.getenv("LINE_TARGET_IDS", "").split(",") if t.strip()]

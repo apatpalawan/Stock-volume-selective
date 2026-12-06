@@ -1,5 +1,21 @@
 import config
 
+def fmt_movers(movers, compare_date, today, used_runs):
+    """ข้อความสรุป DW Top Movers (เรียงตาม %ราคาเปลี่ยนแปลง ไม่สนทิศทาง/ค่าย/Call-Put)"""
+    if not movers:
+        return ("📊 DW Top Movers: ยังไม่มีข้อมูลเปรียบเทียบพอ (เริ่มเก็บราคาวันนี้ "
+                f"{today} จะเริ่มจัดอันดับได้จากรอบถัดไป)")
+    head = f"📊 DW Top {len(movers)} ราคาเปลี่ยนแปลงแรงสุด (เทียบ {compare_date} → {today}"
+    head += ")" if used_runs >= config.DW_MOVERS_LOOKBACK_RUNS else f", มีประวัติแค่ {used_runs} รอบ)"
+    lines = [head, "(วัดจากราคา DW เพราะไม่มีข้อมูล volume ของ DW จากแหล่งที่ดึงได้จริง ไม่สนค่าย/Call-Put/หุ้นแม่)"]
+    for i, m in enumerate(movers, 1):
+        up = m["pct_change"] > 0
+        lines.append(
+            f"{i}. {'🟢' if up else '🔴'} {m['symbol']} ({m['type']}|{m['issuer']}|{m['underlying'] or '-'}) "
+            f"{m['pct_change']:+.1f}% ({m['price_before']}→{m['price_now']})"
+        )
+    return "\n".join(lines)
+
 def fmt_signal(sym, sig, dws, fallback=False):
     up = sig["direction"] == "up"
     head = f"{'🟢' if up else '🔴'} {sym} Volume {'ขาขึ้น' if up else 'ขาลง'}  x{sig['vol_ratio']}  ({sig['move_pct']:+.2f}%) ราคา {sig['close']}"

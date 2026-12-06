@@ -1,1 +1,3 @@
 __pycache__/
+test_dw_price_history.json
+test_dw_hist_roundtrip.json

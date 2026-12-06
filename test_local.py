@@ -1,9 +1,12 @@
 """ทดสอบจำลองทั้งหมด (ไม่ใช้เน็ต/ไม่ส่ง LINE จริง) - รันก่อนใช้งานจริงเสมอ"""
-import datetime as dt, io, contextlib, sys
+import datetime as dt, io, contextlib, os, sys
 import numpy as np, pandas as pd
 import config
 config.DRY_RUN = True
-from lib import volume_scanner as vs, dw_source, dw_picker, line_notify, formatter
+config.DW_MOVERS_HISTORY_FILE = "test_dw_price_history.json"   # กันไม่ให้ทดสอบไปเขียนทับไฟล์ประวัติจริง
+if os.path.exists(config.DW_MOVERS_HISTORY_FILE):
+    os.remove(config.DW_MOVERS_HISTORY_FILE)
+from lib import volume_scanner as vs, dw_source, dw_picker, dw_movers, line_notify, formatter
 import main
 
 P = F = 0
@@ -129,9 +132,10 @@ def fake_dw(u):
     m = today + dt.timedelta(days=90)
     return [{**dw("C1", "C", 1.0), "underlying": u, "maturity": dt.date.today() + dt.timedelta(days=90)},
             {**dw("P1", "P", 0.98), "underlying": u, "maturity": dt.date.today() + dt.timedelta(days=90)}]
+no_market = lambda: []   # กัน main.run() ยิง fetch_market จริงออกเน็ตในเทสต์อื่นๆ ที่ไม่ได้ทดสอบ DW movers โดยตรง
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    rc = main.run(get_data=fake_data, fetch_dw=fake_dw, sleep=False)
+    rc = main.run(get_data=fake_data, fetch_dw=fake_dw, sleep=False, fetch_market=no_market)
 out = buf.getvalue()
 check("e2e rc=0", rc == 0)
 check("e2e PTT up -> Call DW", "PTT" in out and "C1" in out and "ขาขึ้น" in out)
@@ -140,12 +144,97 @@ check("e2e index TDEX has no DW lookup", "TDEX" in out)
 check("e2e failed symbol tolerated", "failed=1" in out)
 check("e2e dry-run did not hit network", "[DRY_RUN LINE]" in out)
 with contextlib.redirect_stdout(io.StringIO()):
-    rc2 = main.run(get_data=lambda b: None, sleep=False)
+    rc2 = main.run(get_data=lambda b: None, sleep=False, fetch_market=no_market)
 check("e2e all fetch fail -> rc=1", rc2 == 1)
 def bad_dw(u): raise RuntimeError("api down")
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    main.run(get_data=fake_data, fetch_dw=bad_dw, sleep=False)
+    main.run(get_data=fake_data, fetch_dw=bad_dw, sleep=False, fetch_market=no_market)
 check("DW API error still sends volume alert", "ไม่พบ DW" in buf.getvalue() and "PTT" in buf.getvalue())
+
+# --- DW Top Movers: underlying_from_symbol ---
+check("underlying from symbol (GULF)", dw_source.underlying_from_symbol("GULF19C2702A") == "GULF")
+check("underlying from symbol (index SET50)", dw_source.underlying_from_symbol("SET5019C2703A") == "SET50")
+check("underlying from symbol (long name PTTEP)", dw_source.underlying_from_symbol("PTTEP19C2703A") == "PTTEP")
+check("underlying from symbol (issuer code 01)", dw_source.underlying_from_symbol("PTT01C2706A") == "PTT")
+check("underlying from symbol (bad input)", dw_source.underlying_from_symbol("???") == "")
+
+# --- DW Top Movers: fetch_market (ทั้งตลาด ไม่กรองหุ้นแม่/ค่าย) ---
+market_raw = {"result_set": [
+    {"symbol": "PTT19C2612T", "type": "C", "price": 0.20, "issuer": "YUANTA", "sen": 1.0, "last_trade": "15/01/2027"},
+    {"symbol": "KBANK13P2703A", "type": "P", "price": 0.15, "issuer": "KGI", "sen": 0.9, "last_trade": "05/03/2027"},
+    {"symbol": "bad", "type": "", "price": None},   # normalize() จะคืน None ตัวนี้ (ไม่มี type/sensitivity)
+]}
+class RM:
+    status_code = 200
+    def raise_for_status(s): pass
+    def json(s): return market_raw
+class HM:
+    def post(s, url, **kw): HM.kw = kw; return RM()
+mkt = dw_source.fetch_market(http=HM())
+check("fetch_market payload is empty (ไม่กรองหุ้นแม่)", HM.kw["json"] == {})
+check("fetch_market returns all issuers/underlyings", {d["symbol"] for d in mkt} == {"PTT19C2612T", "KBANK13P2703A"})
+check("fetch_market derives underlying from symbol", next(d for d in mkt if d["symbol"] == "KBANK13P2703A")["underlying"] == "KBANK")
+
+# --- DW Top Movers: ประวัติราคา (load/save/update) ---
+hist_tmp = "test_dw_hist_roundtrip.json"
+if os.path.exists(hist_tmp): os.remove(hist_tmp)
+check("load_history: ไฟล์ไม่มี -> ว่างเปล่า", dw_movers.load_history(hist_tmp) == {"dates": [], "prices": {}})
+dw_movers.save_history({"dates": ["2026-12-01"], "prices": {"2026-12-01": {"A": 1.0}}}, hist_tmp)
+check("save/load_history round-trip", dw_movers.load_history(hist_tmp) == {"dates": ["2026-12-01"], "prices": {"2026-12-01": {"A": 1.0}}})
+os.remove(hist_tmp)
+
+h0 = {"dates": ["2026-11-20", "2026-11-21"], "prices": {"2026-11-20": {"A": 1.0}, "2026-11-21": {"A": 2.0}}}
+h1 = dw_movers.update_history(h0, "2026-11-22", [{"symbol": "A", "last": 3.0}, {"symbol": "B", "last": None}], keep_dates=2)
+check("update_history: ตัดวันเก่าทิ้งเหลือ keep_dates", h1["dates"] == ["2026-11-21", "2026-11-22"])
+check("update_history: ไม่เก็บ DW ที่ last=None", "B" not in h1["prices"]["2026-11-22"])
+check("update_history: บันทึกราคาวันนี้ถูกต้อง", h1["prices"]["2026-11-22"] == {"A": 3.0})
+check("update_history: ไม่แก้ history เดิม (immutable)", h0["dates"] == ["2026-11-20", "2026-11-21"])
+
+# --- DW Top Movers: จัดอันดับ (rank_movers) ---
+hist = {
+    "dates": ["2026-11-28", "2026-12-01", "2026-12-02"],
+    "prices": {
+        "2026-11-28": {"A": 0.09, "B": 0.21, "C": 0.30, "D": 0.009},
+        "2026-12-01": {"A": 0.12, "B": 0.19, "C": 0.31, "D": 0.012},
+        "2026-12-02": {"A": 0.11, "B": 0.20, "C": 0.305, "D": 0.011},
+    },
+}
+today_mkt = [
+    {"symbol": "A", "type": "C", "issuer": "X", "underlying": "PTT", "last": 0.10},     # vs 2026-12-01=0.12 -> -16.67%
+    {"symbol": "B", "type": "P", "issuer": "Y", "underlying": "KBANK", "last": 0.30},   # vs 0.19 -> +57.89%
+    {"symbol": "C", "type": "C", "issuer": "X", "underlying": "PTT", "last": 0.31},     # vs 0.31 -> 0%
+    {"symbol": "D", "type": "P", "issuer": "Z", "underlying": "AOT", "last": 0.02},     # vs 0.012 -> +66.67% (ราคาต่ำกว่า MIN_PRICE เริ่มต้น)
+    {"symbol": "E", "type": "C", "issuer": "W", "underlying": "SCB", "last": 0.50},     # ไม่มีประวัติ -> ไม่เอา
+]
+movers_all, cmp_date, used = dw_movers.rank_movers(today_mkt, hist, lookback_runs=2, top=3, min_price=0)
+check("rank_movers: เทียบกับ 2 รอบก่อนหน้า (2026-12-01)", cmp_date == "2026-12-01" and used == 2)
+check("rank_movers: เรียงตาม |%เปลี่ยนแปลง| ไม่สนทิศทาง ไม่สนค่าย/ชนิด", [m["symbol"] for m in movers_all] == ["D", "B", "A"])
+check("rank_movers: DW ไม่มีประวัติ (E) ถูกตัดออก", "E" not in [m["symbol"] for m in movers_all])
+movers_f, _, _ = dw_movers.rank_movers(today_mkt, hist, lookback_runs=2, top=3, min_price=0.05)
+check("rank_movers: กรอง MIN_PRICE ตัด D (ราคาต่ำ) ออก", [m["symbol"] for m in movers_f] == ["B", "A", "C"])
+check("rank_movers: pct_change คำนวณถูกต้อง", abs(next(m for m in movers_all if m["symbol"] == "B")["pct_change"] - 57.89) < 0.1)
+movers_empty, cmp_none, used0 = dw_movers.rank_movers(today_mkt, {"dates": [], "prices": {}})
+check("rank_movers: ไม่มีประวัติเลย -> คืนว่าง", movers_empty == [] and cmp_none is None and used0 == 0)
+_, _, used_partial = dw_movers.rank_movers(today_mkt, {"dates": ["2026-12-02"], "prices": hist["prices"]}, lookback_runs=2)
+check("rank_movers: ประวัติไม่พอ 2 รอบ -> ใช้เท่าที่มี (used_runs=1)", used_partial == 1)
+
+# --- DW Top Movers: ข้อความ LINE ---
+msg_empty = formatter.fmt_movers([], None, "2026-12-04", 0)
+check("fmt_movers: ยังไม่มีข้อมูล", "ยังไม่มีข้อมูลเปรียบเทียบ" in msg_empty)
+msg_full = formatter.fmt_movers(movers_f, "2026-12-01", "2026-12-04", 2)
+check("fmt_movers: มีสัญลักษณ์และ % ครบ", all(m["symbol"] in msg_full for m in movers_f) and "+57.9%" in msg_full)
+
+# --- DW Top Movers: end-to-end ผ่าน main.run() ---
+dw_movers.save_history({"dates": ["2026-12-01"], "prices": {"2026-12-01": {"MOVE1": 0.10}}}, config.DW_MOVERS_HISTORY_FILE)
+def fake_market():
+    return [{"symbol": "MOVE1", "type": "C", "issuer": "YUANTA", "underlying": "PTT", "last": 0.20, "sensitivity": 1.0,
+             "strike": 1, "maturity": dt.date.today() + dt.timedelta(days=90), "bid": 0.19, "ask": 0.20, "gearing": 5, "premium": 1, "volume": 0}]
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc3 = main.run(get_data=lambda b: None, sleep=False, fetch_market=fake_market)
+out3 = buf.getvalue()
+check("e2e DW movers: บล็อกถูกส่งเข้า LINE แม้หุ้นดึงไม่ได้เลย", "MOVE1" in out3 and "+100.0%" in out3)
+if os.path.exists(config.DW_MOVERS_HISTORY_FILE): os.remove(config.DW_MOVERS_HISTORY_FILE)
 
 print(f"\n{P} passed, {F} failed"); sys.exit(1 if F else 0)

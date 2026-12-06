@@ -1,6 +1,8 @@
 """ดึง/แปลงข้อมูล DW ให้เป็นรูปแบบกลาง (normalize)"""
-import copy, json, os, datetime as dt
+import copy, json, os, re, datetime as dt
 import config
+
+_SYMBOL_RE = re.compile(r"^([A-Z0-9]+?)(\d{2})([CP])(\d.*)$")  # เช่น PTT19C2612T -> PTT
 
 def _pick(raw, names):
     for k in names:
@@ -35,6 +37,11 @@ def _type(v):
     if s.startswith("P"):
         return "P"
     return None
+
+def underlying_from_symbol(symbol: str):
+    """เดาชื่อหุ้นแม่จากตัว symbol ของ DW เอง (ใช้ตอนสแกนทั้งตลาดที่ API ไม่ได้ส่งชื่อหุ้นแม่มาให้)"""
+    m = _SYMBOL_RE.match(str(symbol or "").strip().upper())
+    return m.group(1) if m else ""
 
 def normalize(raw: dict):
     f = config.DW_FIELDS
@@ -92,3 +99,29 @@ def fetch_all(underlying: str, http=None):
             x["underlying"] = u
         res.append(x)
     return [x for x in res if x["underlying"] == u]
+
+def fetch_market(http=None):
+    """คืน DW (normalized) ของ 'ทั้งตลาด' ในคราวเดียว ไม่กรองหุ้นแม่/ไม่กรองค่าย (ใช้สำหรับ DW Top Movers)
+    payload ว่าง {} กับ dw19club คืนทุก DW ที่มีอยู่ (ทดสอบแล้วได้ ~1,600+ ตัว ทุกค่าย ทั้ง Call/Put)"""
+    if os.path.exists(config.DW_LOCAL_FILE):
+        with open(config.DW_LOCAL_FILE, encoding="utf-8") as fh:
+            rows = _extract_list(json.load(fh))
+    else:
+        import requests
+        http = http or requests
+        hdr = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+        if config.DW_API_METHOD.upper() == "POST":
+            r = http.post(config.DW_API_URL, json={}, headers=hdr, timeout=30)
+        else:
+            r = http.get(config.DW_API_URL, params={}, headers=hdr, timeout=30)
+        r.raise_for_status()
+        rows = _extract_list(r.json())
+    res = []
+    for r in rows:
+        x = normalize(r)
+        if not x:
+            continue
+        if not x["underlying"]:
+            x["underlying"] = underlying_from_symbol(x["symbol"])
+        res.append(x)
+    return res

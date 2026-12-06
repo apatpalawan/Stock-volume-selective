@@ -1,8 +1,8 @@
 import random, sys, time
 import config
-from lib import volume_scanner, dw_source, dw_picker, formatter, line_notify
+from lib import volume_scanner, dw_source, dw_picker, dw_movers, formatter, line_notify
 
-def run(get_data=None, fetch_dw=None, sleep=True):
+def run(get_data=None, fetch_dw=None, sleep=True, fetch_market=None):
     if get_data is None:
         from lib.data import fetch_daily as get_data
     fetch_dw = fetch_dw or dw_source.fetch_all
@@ -31,8 +31,19 @@ def run(get_data=None, fetch_dw=None, sleep=True):
                 errors.append(f"DW {name}: {e}")
         blocks.append(formatter.fmt_signal(name, sig, dws, fb))
     print(f"scanned={scanned} failed={failed} signals={len(blocks)} errors={errors}")
+
+    if config.DW_MOVERS_ENABLED:
+        try:
+            movers, compare_date, used_runs, today, n_market = dw_movers.scan(fetch=fetch_market)
+            print(f"dw_movers: market_dws={n_market} top={len(movers)} compare={compare_date}")
+            blocks.append(formatter.fmt_movers(movers, compare_date, today, used_runs))
+        except Exception as e:
+            errors.append(f"DW movers: {e}")
+            print(f"dw_movers error: {e}")
+
     if scanned == 0:
-        line_notify.send(["⚠️ Stock Volume Scanner: ดึงข้อมูลหุ้นไม่ได้เลย"]); return 1
+        warn = ["⚠️ Stock Volume Scanner: ดึงข้อมูลหุ้นไม่ได้เลย"] + blocks  # blocks ตอนนี้มีแค่ DW movers (ถ้าสำเร็จ)
+        line_notify.send(warn); return 1
     if blocks:
         ok, detail = line_notify.send(line_notify.split_messages(blocks))
         print("LINE:", ok, detail)
